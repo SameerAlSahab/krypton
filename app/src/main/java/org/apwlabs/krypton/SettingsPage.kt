@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SettingsPage(vm: VaultViewModel, biometric: (Boolean) -> Unit) {
     val s = vm.settings
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection), topBar = {
@@ -131,6 +132,35 @@ fun SettingsPage(vm: VaultViewModel, biometric: (Boolean) -> Unit) {
                     options = listOf(0 to "System default", 1 to "Light", 2 to "Dark")
                 )
                 Toggle(title = "Wallpaper colors", Pref.Dynamic, s, summary = "Android 12 or later")
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                Header(text = "Autofill")
+                Group {
+                    Entry(
+                        title = "Autofill in other apps",
+                        summary = "Choose Krypton as your autofill service",
+                        onClick = {
+                            try {
+                                context.startActivity(
+                                    android.content.Intent(android.provider.Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE)
+                                        .setData(android.net.Uri.parse("package:${context.packageName}"))
+                                )
+                            } catch (e: android.content.ActivityNotFoundException) {
+                                vm.backupNotice = "Open Android Settings > Passwords & accounts > Autofill service."
+                            }
+                        })
+                }
+            }
+            Header(text = "Backup")
+            Group {
+                Entry(
+                    title = "Export vault",
+                    summary = "Save an encrypted .krypto file you can keep in your cloud",
+                    onClick = { vm.requireAuth { vm.backupAction = VaultViewModel.BackupAction.Export } })
+                Entry(
+                    title = "Import .krypto file",
+                    summary = "Add items from a file exported by Krypton",
+                    onClick = { vm.backupAction = VaultViewModel.BackupAction.ImportPick })
             }
             Header(text = "About")
             Group {

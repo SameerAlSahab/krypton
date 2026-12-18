@@ -68,6 +68,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import org.apwlabs.krypton.crypto.PasswordGenerator
 import org.apwlabs.krypton.data.Credentials
@@ -192,6 +194,7 @@ fun Dashboard(vm: VaultViewModel, biometric: (Boolean) -> Unit) {
                             }, onClick = when (item.kind) {
                                 Kind.Password -> ({ vm.page = Page.Password(item) })
                                 Kind.Link -> ({ vm.page = Page.Link(item) })
+                                Kind.Document -> ({ vm.page = Page.Document(item) })
                                 else -> null
                             }
                             )
@@ -226,7 +229,9 @@ private fun Tile(
     val (container, content) = kind.colors()
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.semantics {
+            stateDescription = if (selected) "Filter on" else "Filter off"
+        },
         shape = RoundedCornerShape(28.dp),
         color = container,
         contentColor = content,
@@ -256,6 +261,18 @@ private fun AddSheet(vm: VaultViewModel, onDismiss: () -> Unit, onSaved: () -> U
     val notes = remember { TextFieldState() }
     val address = remember { TextFieldState() }
     var addressError by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val alt = remember { TextFieldState() }
+    var photo by remember { mutableStateOf<ByteArray?>(null) }
+    var photoError by remember { mutableStateOf<String?>(null) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            photo = ImageUtil.toJpeg(context, uri)
+            photoError = if (photo == null) "Couldn't read that picture" else null
+        }
+    }
 
     LaunchedEffect(
         title.text.toString(), tags.text.toString(), user.text.length, password.text.length
@@ -337,6 +354,35 @@ private fun AddSheet(vm: VaultViewModel, onDismiss: () -> Unit, onSaved: () -> U
                     keyboardOptions = privateKeyboard
                 )
             }
+            if (kind == Kind.Document) {
+                TextButton(onClick = {
+                    picker.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }) { Text(if (photo == null) "Choose a picture" else "Replace picture") }
+                photo?.let {
+                    Text(
+                        "Picture added (${it.size / 1024} KB). Stored encrypted; location data removed.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                photoError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                OutlinedTextField(
+                    alt,
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Picture description") },
+                    supportingText = { Text("Read aloud by screen readers like TalkBack") },
+                    keyboardOptions = privateKeyboard
+                )
+                OutlinedTextField(
+                    notes,
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Notes") },
+                    keyboardOptions = privateKeyboard
+                )
+            }
             Button(
                 onClick = onClick@{
                     val name = title.text.toString().trim()
@@ -357,12 +403,22 @@ private fun AddSheet(vm: VaultViewModel, onDismiss: () -> Unit, onSaved: () -> U
                             }
                         }
 
+                        Kind.Document -> {
+                            val problem = vm.saveDocument(
+                                name, labels, notes.text.toString(), alt.text.toString(),
+                                photo ?: ByteArray(0)
+                            )
+                            if (problem != null) {
+                                photoError = problem; return@onClick
+                            }
+                        }
+
                         else -> vm.index?.add(kind, name, labels)
                     }
                     onSaved()
                 },
                 modifier = Modifier.align(Alignment.End),
-                enabled = title.text.isNotBlank() && (kind != Kind.Password || password.text.isNotEmpty()) && (kind != Kind.Link || address.text.isNotEmpty())
+                enabled = title.text.isNotBlank() && (kind != Kind.Password || password.text.isNotEmpty()) && (kind != Kind.Link || address.text.isNotEmpty()) && (kind != Kind.Document || photo != null || notes.text.isNotBlank())
             ) { Text("Save") }
             if (generating) GeneratorDialog(vm.settings, { generating = false }) { chars ->
                 password.setTextAndPlaceCursorAtEnd(String(chars)); chars.fill(' '); generating =
@@ -395,7 +451,7 @@ internal fun Entry(
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick) else Modifier)
             .heightIn(min = 72.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         Arrangement.spacedBy(16.dp),

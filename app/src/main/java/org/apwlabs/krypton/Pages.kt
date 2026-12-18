@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 @Composable
 fun Pages(vm: VaultViewModel, biometric: (Boolean) -> Unit, reauth: () -> Unit) {
     ReauthHost(vm, reauth)
+    BackupHost(vm)
     BackHandler(vm.page != Page.Home) {
         vm.page = if (vm.page == Page.About) Page.Settings else Page.Home
     }
@@ -20,6 +21,7 @@ fun Pages(vm: VaultViewModel, biometric: (Boolean) -> Unit, reauth: () -> Unit) 
             Page.Settings -> SettingsPage(vm, biometric)
             Page.About -> AboutPage(vm)
             is Page.Link -> LinkPage(vm, page.item)
+            is Page.Document -> DocumentPage(vm, page.item)
         }
     }
 }

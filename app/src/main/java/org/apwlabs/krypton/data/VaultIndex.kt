@@ -55,21 +55,42 @@ class VaultIndex(context: Context, vmk: ByteArray) : AutoCloseable {
         }
     }
 
-    fun add(kind: Kind, title: String, tags: String): Long {
-        val now = System.currentTimeMillis()
-        return db.insertOrThrow("items", null, ContentValues().apply {
-            put("kind", kind.ordinal)
-            put("title", title)
-            put("tags", tags)
-            put("created", now)
-            put("updated", now)
-        })
+    fun add(
+        kind: Kind, title: String, tags: String,
+        created: Long = System.currentTimeMillis(), updated: Long = created
+    ): Long = db.insertOrThrow("items", null, ContentValues().apply {
+        put("kind", kind.ordinal)
+        put("title", title)
+        put("tags", tags)
+        put("created", created)
+        put("updated", updated)
+    })
+
+    /** True if an item with the same kind, title and creation time exists (used to skip duplicates on import). */
+    fun has(kind: Kind, title: String, created: Long): Boolean = db.rawQuery(
+        "SELECT 1 FROM items WHERE kind = ? AND title = ? AND created = ? LIMIT 1",
+        arrayOf(kind.ordinal.toString(), title, created.toString())
+    ).use { it.moveToFirst() }
+
+    /** Every item of every kind, unfiltered, for export. */
+    fun all(): List<Item> = db.rawQuery(
+        "SELECT id, kind, title, tags, created, updated FROM items ORDER BY id", arrayOf<String>()
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(
+                Item(c.getLong(0), Kind.entries[c.getInt(1)], c.getString(2), c.getString(3), c.getLong(4), c.getLong(5))
+            )
+        }
     }
 
-    fun addWithSecret(kind: Kind, title: String, tags: String, seal: (Long) -> ByteArray) {
+    fun addWithSecret(
+        kind: Kind, title: String, tags: String,
+        created: Long = System.currentTimeMillis(), updated: Long = created,
+        seal: (Long) -> ByteArray
+    ) {
         db.beginTransaction()
         try {
-            val id = add(kind, title, tags)
+            val id = add(kind, title, tags, created, updated)
             db.insertOrThrow(
                 "secrets",
                 null,

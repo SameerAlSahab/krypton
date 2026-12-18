@@ -48,6 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.nio.CharBuffer
 
@@ -57,7 +60,11 @@ internal fun TextFieldState.utf8(): ByteArray {
 }
 
 @Composable
-fun VaultScreen(vm: VaultViewModel, biometric: (Boolean) -> Unit) {
+fun VaultScreen(
+    vm: VaultViewModel,
+    biometric: (Boolean) -> Unit,
+    unlocked: @Composable () -> Unit = { Pages(vm, biometric) }
+) {
     Surface(Modifier.fillMaxSize()) {
         AnimatedContent(vm.screen, label = "screen", transitionSpec = {
             (fadeIn() + slideInHorizontally { it / 6 }) togetherWith fadeOut()
@@ -65,7 +72,7 @@ fun VaultScreen(vm: VaultViewModel, biometric: (Boolean) -> Unit) {
             when (screen) {
                 Screen.Setup -> Setup(vm)
                 Screen.Locked -> Unlock(vm, biometric)
-                Screen.Unlocked -> Pages(vm, biometric)
+                Screen.Unlocked -> unlocked()
             }
         }
     }
@@ -135,7 +142,9 @@ private fun PasswordField(
     Modifier.fillMaxWidth(),
     label = { Text(label) },
     isError = error != null,
-    supportingText = (error ?: hint)?.let { { Text(it) } },
+    supportingText = (error ?: hint)?.let {
+        { Text(it, Modifier.semantics { if (error != null) liveRegion = LiveRegionMode.Assertive }) }
+    },
     textObfuscationMode = TextObfuscationMode.Hidden,
     shape = RoundedCornerShape(8.dp),
     onKeyboardAction = { onDone() })

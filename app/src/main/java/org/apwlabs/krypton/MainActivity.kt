@@ -9,8 +9,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
-import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -19,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import org.apwlabs.krypton.ui.splash.SplashScreen
@@ -36,6 +33,7 @@ class MainActivity : FragmentActivity() {
         window.decorView.filterTouchesWhenObscured = true
         if (Build.VERSION.SDK_INT >= 26) window.decorView.importantForAutofill =
             View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        takeImport(intent)
         setContent {
             var splash by rememberSaveable { mutableStateOf(true) }
             LaunchedEffect(splash) {
@@ -53,6 +51,16 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        takeImport(intent)
+    }
+
+    /** A .krypto file opened from a file manager or cloud app waits for unlock, then asks for its passphrase. */
+    private fun takeImport(intent: android.content.Intent?) {
+        if (intent?.action == android.content.Intent.ACTION_VIEW) intent.data?.let { vm.pendingImport = it }
+    }
+
     override fun onStart() {
         super.onStart(); vm.foreground = true
     }
@@ -64,18 +72,5 @@ class MainActivity : FragmentActivity() {
         super.onStop()
     }
 
-    private fun biometric(enroll: Boolean) {
-        val cipher = vm.biometricCipher(enroll) ?: return
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                result.cryptoObject?.cipher?.let { vm.onBiometric(it, enroll) }
-            }
-        }
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(if (enroll) "Turn on biometric unlock" else "Unlock vault")
-            .setAllowedAuthenticators(BIOMETRIC_STRONG).setNegativeButtonText("Cancel").build()
-        BiometricPrompt(this, ContextCompat.getMainExecutor(this), callback).authenticate(
-            info, BiometricPrompt.CryptoObject(cipher)
-        )
-    }
+    private fun biometric(enroll: Boolean) = vaultBiometric(vm, enroll)
 }

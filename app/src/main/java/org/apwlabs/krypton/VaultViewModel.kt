@@ -3,6 +3,7 @@ package org.apwlabs.krypton
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.os.SystemClock
@@ -19,9 +20,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.apwlabs.krypton.crypto.ItemCrypto
+import org.apwlabs.krypton.crypto.KryptoFile
 import org.apwlabs.krypton.crypto.UrlGuard
 import org.apwlabs.krypton.crypto.VaultKeys
 import org.apwlabs.krypton.data.Credentials
+import org.apwlabs.krypton.data.DocSecret
+import org.apwlabs.krypton.data.Portable
 import org.apwlabs.krypton.data.Item
 import org.apwlabs.krypton.data.Kind
 import org.apwlabs.krypton.data.LinkSecret
@@ -46,6 +50,7 @@ sealed interface Page {
 
     data class Link(val item: Item) : Page
     data class Password(val item: Item) : Page
+    data class Document(val item: Item) : Page
 }
 
 class VaultViewModel(
@@ -67,6 +72,12 @@ class VaultViewModel(
     val biometricSupported = android.os.Build.VERSION.SDK_INT >= 30
 
     var index by mutableStateOf<VaultIndex?>(null); private set
+
+    enum class BackupAction { Export, ImportPick }
+
+    var backupAction by mutableStateOf<BackupAction?>(null)
+    var pendingImport by mutableStateOf<Uri?>(null)
+    var backupNotice by mutableStateOf<String?>(null)
     private var idle: Job? = null
 
     var authAction by mutableStateOf<(() -> Unit)?>(null); private set
@@ -242,6 +253,8 @@ class VaultViewModel(
         vmk = null
         message = null
         page = Page.Home
+        backupAction = null
+        backupNotice = null
 
         if (screen == Screen.Unlocked) {
             screen = Screen.Locked
@@ -351,6 +364,129 @@ class VaultViewModel(
             LinkSecret.unpack(plain)
         } finally {
             plain.fill(0)
+        }
+    }
+
+    fun saveDocument(title: String, tags: String, notes: String, alt: String, image: ByteArray): String? {
+        val key = vmk ?: return "The vault is locked"
+        val secret = DocSecret(notes.toByteArray(), alt.toByteArray(), image)
+        val plain = secret.pack()
+        try {
+            index?.addWithSecret(Kind.Document, title, tags) { id ->
+                ItemCrypto.encrypt(key, Kind.Document.ordinal, id, plain)
+            }
+            return null
+        } finally {
+            plain.fill(0)
+            secret.wipe()
+        }
+    }
+
+    fun revealDocument(id: Long): DocSecret? {
+        val key = vmk ?: return null
+        val blob = index?.secret(id) ?: return null
+        val plain = ItemCrypto.decrypt(key, Kind.Document.ordinal, id, blob)
+        return try {
+            DocSecret.unpack(plain)
+        } finally {
+            plain.fill(0)
+        }
+    }
+
+    /** Writes every item into one passphrase-encrypted .krypto file at [uri]. Wipes [pass]. */
+    fun exportKrypto(uri: Uri, pass: ByteArray) {
+        val key = vmk
+        val idx = index
+        if (key == null || idx == null || busy) {
+            pass.fill(0); return
+        }
+        busy = true
+        viewModelScope.launch {
+            backupNotice = try {
+                withContext(Dispatchers.Default) {
+                    val entries = idx.all().map { item ->
+                        val plain = idx.secret(item.id)
+                            ?.let { ItemCrypto.decrypt(key, item.kind.ordinal, item.id, it) }
+                        Portable.Entry(item.kind, item.title, item.tags, item.created, item.updated, plain)
+                    }
+                    val payload = Portable.encode(entries)
+                    entries.forEach { it.secret?.fill(0) }
+                    val file = try {
+                        KryptoFile.seal(pass, payload)
+                    } finally {
+                        payload.fill(0)
+                    }
+                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!
+                        .use { it.write(file) }
+                    "Exported ${entries.size} item(s). Keep the passphrase safe: it can't be recovered."
+                }
+            } catch (e: Exception) {
+                "Export failed"
+            } finally {
+                pass.fill(0)
+                busy = false
+            }
+        }
+    }
+
+    /** Adds the items of a .krypto file to the open vault, skipping ones already there. Wipes [pass]. */
+    fun importKrypto(uri: Uri, pass: ByteArray) {
+        val key = vmk
+        val idx = index
+        if (key == null || idx == null || busy) {
+            pass.fill(0); return
+        }
+        busy = true
+        viewModelScope.launch {
+            backupNotice = try {
+                withContext(Dispatchers.Default) {
+                    val payload = KryptoFile.open(pass, readLimited(uri))
+                    try {
+                        var added = 0
+                        var skipped = 0
+                        for (e in Portable.decode(payload)) {
+                            if (idx.has(e.kind, e.title, e.created)) {
+                                skipped++; continue
+                            }
+                            val secret = e.secret
+                            if (secret == null) idx.add(e.kind, e.title, e.tags, e.created, e.updated)
+                            else idx.addWithSecret(e.kind, e.title, e.tags, e.created, e.updated) { id ->
+                                ItemCrypto.encrypt(key, e.kind.ordinal, id, secret)
+                            }
+                            secret?.fill(0)
+                            added++
+                        }
+                        "Imported $added item(s)" + if (skipped > 0) ", skipped $skipped already in your vault" else ""
+                    } finally {
+                        payload.fill(0)
+                    }
+                }
+            } catch (e: AEADBadTagException) {
+                "Wrong passphrase, or the file was modified"
+            } catch (e: IllegalArgumentException) {
+                e.message ?: "Not a Krypton file"
+            } catch (e: Exception) {
+                "Couldn't import this file"
+            } finally {
+                pass.fill(0)
+                busy = false
+            }
+        }
+    }
+
+    private fun readLimited(uri: Uri): ByteArray {
+        getApplication<Application>().contentResolver.openInputStream(uri)!!.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= KryptoFile.MAX_BYTES) { "File is too large" }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
         }
     }
 
